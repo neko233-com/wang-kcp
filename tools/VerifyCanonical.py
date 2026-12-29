@@ -37,12 +37,12 @@ def load(ref:Path,folder:Path):
     return lib
 
 class Canonical:
-    def __init__(self,lib):
+    def __init__(self,lib,controlled=False):
         self.lib=lib;self.handle=lib.ikcp_create(CONV,None);assert self.handle
         self.out=[];self.callback=CB(self.output);lib.ikcp_setoutput(self.handle,self.callback)
         assert lib.ikcp_setmtu(self.handle,256)==0
         assert lib.ikcp_wndsize(self.handle,128,128)==0
-        assert lib.ikcp_nodelay(self.handle,1,10,2,1)==0
+        assert lib.ikcp_nodelay(self.handle,1,10,2,0 if controlled else 1)==0
     def output(self,data,n,*_):
         self.out.append(C.string_at(data,n));return 0
     def send(self,data):
@@ -108,7 +108,7 @@ def drain(peer,result):
         result.append(msg)
     raise AssertionError("unexpected receive volume")
 
-def scenario(wang,cpp,flow=False):
+def scenario(wang,cpp,flow=False,controlled=False):
     peers=[wang,cpp];received=[[],[]]
     messages=([[bytes([i]) for i in range(130)],[bytes([255-i]) for i in range(130)]] if flow else
               [[b"",bytes((i*17+3)%256 for i in range(1600)),b"\x00\xffA",b"tail-a"],
@@ -131,7 +131,7 @@ def scenario(wang,cpp,flow=False):
             heapq.heappush(queue,(t+delay,counter,1-source,packet))
             if not flow and counter%5==0:
                 counter+=1;dupes+=1;heapq.heappush(queue,(t+delay+10,counter,1-source,packet))
-    done=False;zero=False
+    done=False;zero=False;maximum_cwnd=0
     for offset in range(0,10001,10):
         t=base+offset
         # Original peer's clock is initialized before the first packet input.
@@ -139,6 +139,7 @@ def scenario(wang,cpp,flow=False):
         while queue and queue[0][0]<=t:
             _,_,destination,packet=heapq.heappop(queue);peers[destination].input(t,packet)
         emit(0,t,wang.update(t))
+        if controlled:maximum_cwnd=max(maximum_cwnd,wang.stats()[8])
         if flow and offset<5500:
             if offset%100==0:
                 stats=wang.stats()
@@ -153,7 +154,8 @@ def scenario(wang,cpp,flow=False):
     assert stats[0:4]==[0,0,0,0],stats
     if flow:assert zero and probes[0]>0 and probes[1]>0,(zero,probes)
     else:assert dropped>0 and dupes>0 and compound>0 and stats[6]>0
-    print(f"canonical {PIN}: {'zero-window' if flow else 'loss/reorder/wrap'}; delivered {len(received[0])}+{len(received[1])}; drops={dropped}, duplicates={dupes}, compound={compound}, probes={probes}, Wang retransmits={stats[6]}, fast={stats[7]}, virtual ms={offset}")
+    if controlled:assert maximum_cwnd>1 and maximum_cwnd<=128 and stats[6]>stats[7],(maximum_cwnd,stats)
+    print(f"canonical {PIN}: {'zero-window' if flow else 'controlled loss' if controlled else 'loss/reorder/wrap'}; delivered {len(received[0])}+{len(received[1])}; drops={dropped}, duplicates={dupes}, compound={compound}, probes={probes}, Wang retransmits={stats[6]}, fast={stats[7]}, virtual ms={offset}, maximum observed controlled cwnd={maximum_cwnd}")
 
 def main():
     p=argparse.ArgumentParser(description=__doc__)
@@ -164,9 +166,9 @@ def main():
     (ROOT/"build").mkdir(exist_ok=True)
     with tempfile.TemporaryDirectory(prefix="canonical-kcp-",dir=ROOT/"build") as temp:
         folder=Path(temp);lib=load(reference,folder)
-        for command,flow in [([str(native)],False),([str(native)],True)]+([([str(a.wang.resolve(strict=True)),"run","tools/Peer.wang"],False)] if a.wang else []):
-            w=Wang(command,folder);c=Canonical(lib)
-            try:scenario(w,c,flow)
+        for command,flow,controlled in [([str(native)],False,False),([str(native)],True,False),([str(native),"controlled"],False,True)]+([([str(a.wang.resolve(strict=True)),"run","tools/Peer.wang"],False,False),([str(a.wang.resolve(strict=True)),"run","tools/Peer.wang","--","controlled"],False,True)] if a.wang else []):
+            w=Wang(command,folder);c=Canonical(lib,controlled)
+            try:scenario(w,c,flow,controlled)
             finally:
                 try:w.close()
                 finally:c.close()

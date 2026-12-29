@@ -59,3 +59,21 @@ fn OwnedPayloadMalformedAckAndFragmentChainFailClosed(){
     const c=kcp.Open(21,256,8,128,64,4096);Deliver(c,4,packets.Datagrams[0]);var bad=Bytes.New(packets.Datagrams[1].Len());for i in 0..bad.Len(){bad[i]=packets.Datagrams[1][i];}bad[5]=1;
     Deliver(c,4,bad);const result=c.Receive();Assert(!result.Ok&&!result.Ready);AssertEq(result.Error,"fragment-chain");Assert(!c.Update(5).Ok);
 }
+
+@Test
+fn CongestionWindowSlowStartGrowthTimeoutAndRecovery(){
+    const a=kcp.OpenControlled(31,256,8,128,64,4096);const b=kcp.Open(31,256,8,128,64,4096);Assert(a.Status().CongestionControlled);AssertEq(a.Status().CongestionWindow,1);
+    for i in 0..24{AssertEq(a.Send(BytesOf(80)),"");}
+    const one=a.Update(0);AssertEq(one.Datagrams.Len(),1);Deliver(b,10,one.Datagrams[0]);const ack=b.Update(10);Deliver(a,10,ack.Datagrams[0]);AssertEq(a.Status().CongestionWindow,2);
+    var t:int64=20;var grown=false;
+    for round in 0..6{const out=a.Update(t);Assert(out.Datagrams.Len()<=a.Status().CongestionWindow);for i in 0..out.Datagrams.Len(){Deliver(b,t,out.Datagrams[i]);const reply=b.Update(t);for k in 0..reply.Datagrams.Len(){Deliver(a,t,reply.Datagrams[k]);}}
+        t+=10;if(a.Status().CongestionWindow>=4){grown=true;break;}}
+    Assert(grown);const flight=a.Update(t);Assert(flight.Datagrams.Len()>=2);const previous=a.Status().CongestionWindow;Assert(previous>=4);
+    // Drop the full admitted burst; retransmission timeout collapses the window.
+    const retry=a.Update(t+1000);Assert(retry.Datagrams.Len()>0);AssertEq(a.Status().CongestionWindow,1);AssertEq(a.Status().SlowStartThreshold,previous/2);
+    const held=a.Status().Queued;const idle=a.Update(t+1001);AssertEq(idle.Datagrams.Len(),0);AssertEq(a.Status().Queued,held);
+    for i in 0..retry.Datagrams.Len(){Deliver(b,t+1002,retry.Datagrams[i]);}const recovery=b.Update(t+1002);for i in 0..recovery.Datagrams.Len(){Deliver(a,t+1002,recovery.Datagrams[i]);}
+    Assert(a.Status().CongestionWindow>=2&&a.Status().CongestionWindow<=8);Assert(a.Status().Retransmissions>0);
+    Assert(kcp.Default(33).Status().CongestionControlled);Assert(!kcp.Open(33,256,8,128,64,4096).Status().CongestionControlled);
+    a.Close();b.Close();
+}

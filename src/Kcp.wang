@@ -41,18 +41,34 @@ class Received{Frag:int32;Data:bytes;Sequence:int64;}
 class Ack{Sequence:int64;Time:int64;}
 pub class Output{Ok:bool;Error:string;Datagrams:[bytes];}
 pub class Message{Ok:bool;Ready:bool;Error:string;Data:bytes;}
-pub class Stats{Ok:bool;Error:string;Queued:int32;InFlight:int32;ReadySegments:int32;Reordered:int32;PendingAcks:int32;RemoteWindow:int64;SendNext:int64;ReceiveNext:int64;Rto:int64;Transmissions:int64;Retransmissions:int64;FastRetransmissions:int64;}
+pub class Stats{Ok:bool;Error:string;Queued:int32;InFlight:int32;ReadySegments:int32;Reordered:int32;PendingAcks:int32;RemoteWindow:int64;SendNext:int64;ReceiveNext:int64;Rto:int64;Transmissions:int64;Retransmissions:int64;FastRetransmissions:int64;CongestionControlled:bool;CongestionWindow:int64;SlowStartThreshold:int64;}
 pub class Session{
     readonly Conversation:int64;readonly Mtu:int32;readonly SendWindow:int32;readonly ReceiveWindow:int32;readonly PendingLimit:int32;readonly MessageLimit:int32;
     error:string;lastNow:int64;sendNext:int64;receiveNext:int64;remoteWindow:int64;
     queue:[Piece];flight:[Flight];receiveBuffer:[Received];ready:[Received];acks:[Ack];
     srtt:int64;rttvar:int64;rto:int64;probeAt:int64;probeWait:int64;tell:bool;
-    sent:int64;retried:int64;fastRetried:int64;
+    sent:int64;retried:int64;fastRetried:int64;controlled:bool;cwnd:int64;ssthresh:int64;increase:int64;
     pub fn Close(){if(self.error==""){self.error="closed";}self.queue=[];self.flight=[];self.receiveBuffer=[];self.ready=[];self.acks=[];self.tell=false;self.probeWait=0;self.probeAt=0;}
-    pub fn Status()->Stats{return new Stats{Ok:self.error=="",Error:self.error.AsBytes().AsString(),Queued:self.queue.Len(),InFlight:self.flight.Len(),ReadySegments:self.ready.Len(),Reordered:self.receiveBuffer.Len(),PendingAcks:self.acks.Len(),RemoteWindow:self.remoteWindow,SendNext:self.sendNext,ReceiveNext:self.receiveNext,Rto:self.rto,Transmissions:self.sent,Retransmissions:self.retried,FastRetransmissions:self.fastRetried};}
+    pub fn Status()->Stats{return new Stats{Ok:self.error=="",Error:self.error.AsBytes().AsString(),Queued:self.queue.Len(),InFlight:self.flight.Len(),ReadySegments:self.ready.Len(),Reordered:self.receiveBuffer.Len(),PendingAcks:self.acks.Len(),RemoteWindow:self.remoteWindow,SendNext:self.sendNext,ReceiveNext:self.receiveNext,Rto:self.rto,Transmissions:self.sent,Retransmissions:self.retried,FastRetransmissions:self.fastRetried,CongestionControlled:self.controlled,CongestionWindow:self.cwnd,SlowStartThreshold:self.ssthresh};}
     fn Clock(now:int64)->bool{return now>=0&&now>=self.lastNow&&now<=1000000000000;}
     fn Window()->int64{return self.ReceiveWindow-self.ready.Len();}
     fn SendUna()->int64{if(self.flight.Len()==0){return self.sendNext;}return self.flight[0].Sequence;}
+    fn SendCapacity()->int64{const available=Min(self.SendWindow,self.remoteWindow);if(self.controlled){return Min(available,self.cwnd);}return available;}
+    // Original KCP's bounded slow-start/additive-increase credit, using a
+    // cumulative UNA advance. Explicit fixed-window mode remains available.
+    fn CongestionAck(){
+        if(!self.controlled){return;}const limit=Min(self.SendWindow,self.remoteWindow);if(self.cwnd>=limit){return;}
+        const mss=(self.Mtu-24) as int64;
+        if(self.cwnd<self.ssthresh){self.cwnd+=1;self.increase+=mss;}
+        else{self.increase=Max(self.increase,mss);self.increase+=(mss*mss)/self.increase+mss/16;if((self.cwnd+1)*mss<=self.increase){self.cwnd=(self.increase+mss-1)/mss;}}
+        if(self.cwnd>limit){self.cwnd=limit;self.increase=limit*mss;}
+        self.cwnd=Max(1,self.cwnd);
+    }
+    fn CongestionLoss(timeout:bool,fast:bool,prior:int64){
+        if(!self.controlled){return;}const mss=(self.Mtu-24) as int64;
+        if(fast){self.ssthresh=Max(2,Delta(self.sendNext,self.SendUna())/2);self.cwnd=Min(self.SendWindow,self.ssthresh+2);self.increase=self.cwnd*mss;}
+        if(timeout){self.ssthresh=Max(2,prior/2);self.cwnd=1;self.increase=mss;}
+    }
     pub fn Send(data:bytes)->string{
         if(self.error!=""){return self.error.AsBytes().AsString();}
         const n=data.Len();if(n>self.MessageLimit){return "message-too-large";}
@@ -86,7 +102,7 @@ pub class Session{
         var potential:Map<int64,bool> = Map.New();for i in 0..self.acks.Len(){potential.Set(self.acks[i].Sequence,true);}
         for i in 0..parsed.Segments.Len(){const p=parsed.Segments[i];const distance=Delta(p.Sequence,self.receiveNext);if(p.Cmd==81&&distance>=0-self.ReceiveWindow&&distance<self.ReceiveWindow){potential.Set(p.Sequence,true);}}
         if(potential.Len()>self.ReceiveWindow*2){return "ack-backpressure";}
-        self.lastNow=now;var maxAck:int64=-1;
+        self.lastNow=now;const priorUna=self.SendUna();var maxAck:int64=-1;
         for i in 0..parsed.Segments.Len(){
             const p=parsed.Segments[i];self.remoteWindow=p.Window;
             if(p.Cmd==82){const at=self.FlightIndex(p.Sequence);if(at>=0){const f=self.flight[at];if(f.Sent==1&&p.Time==Wrap(f.LastTime)){self.UpdateRtt(now-f.LastTime);}
@@ -108,7 +124,7 @@ pub class Session{
             }else if(p.Cmd==83){self.tell=true;}
         }
         if(maxAck>=0){for i in 0..self.flight.Len(){if(Delta(self.flight[i].Sequence,maxAck)<0){self.flight[i].Fast+=1;}}}
-        self.Promote();return "";
+        if(Delta(self.SendUna(),priorUna)>0){self.CongestionAck();}self.Promote();return "";
     }
     pub fn Receive()->Message{
         if(self.error!=""){return new Message{Ok:false,Ready:false,Error:self.error.AsBytes().AsString(),Data:Bytes.New(0)};}
@@ -135,37 +151,41 @@ pub class Session{
             else if(now>=self.probeAt){out.Push(Packet(self.Conversation,83,0,wnd,0,0,una,Bytes.New(0)));self.probeWait=Min(120000,self.probeWait+Max(5000,self.probeWait/2));self.probeAt=now+self.probeWait;}
         }else{self.probeWait=0;self.probeAt=0;}
         if(self.tell){out.Push(Packet(self.Conversation,84,0,wnd,0,0,una,Bytes.New(0)));self.tell=false;}
-        const window=Min(self.SendWindow,self.remoteWindow);
+        const priorWindow=self.cwnd;const window=self.SendCapacity();
         while(self.queue.Len()>0&&Delta(self.sendNext,self.SendUna())<window&&self.flight.Len()<self.SendWindow){
             const piece=self.queue.Remove(0);self.flight.Push(new Flight{Frag:piece.Frag,Data:Copy(piece.Data),Sequence:self.sendNext,LastTime:now,Resend:now,Rto:self.rto,Sent:0,Fast:0});self.sendNext=Wrap(self.sendNext+1);
         }
+        var timedOut=false;var fastLoss=false;
         for i in 0..self.flight.Len(){
             var send=false;var timeout=false;var fast=false;
             if(self.flight[i].Sent==0){send=true;}
             else if(now>=self.flight[i].Resend){send=true;timeout=true;}
             else if(self.flight[i].Fast>=2){send=true;fast=true;}
             if(send){
-                if(self.flight[i].Sent>0){self.retried+=1;}if(fast){self.fastRetried+=1;}
-                if(timeout){self.flight[i].Rto=Min(60000,self.flight[i].Rto+Max(100,self.flight[i].Rto/2));}
+                if(self.flight[i].Sent>0){self.retried+=1;}if(fast){self.fastRetried+=1;fastLoss=true;}
+                if(timeout){timedOut=true;self.flight[i].Rto=Min(60000,self.flight[i].Rto+Max(100,self.flight[i].Rto/2));}
                 self.flight[i].Sent+=1;self.flight[i].LastTime=now;self.flight[i].Resend=now+self.flight[i].Rto;self.flight[i].Fast=0;
                 const f=self.flight[i];out.Push(Packet(self.Conversation,81,f.Frag,wnd,ts,f.Sequence,una,f.Data));self.sent+=1;
             }
         }
-        return new Output{Ok:true,Error:"",Datagrams:out};
+        self.CongestionLoss(timedOut,fastLoss,priorWindow);return new Output{Ok:true,Error:"",Datagrams:out};
     }
     pub fn NextUpdate(now:int64)->int64{
         if(self.error!=""||!self.Clock(now)){return -1;}
-        if(self.acks.Len()>0||self.tell||(self.queue.Len()>0&&Delta(self.sendNext,self.SendUna())<Min(self.SendWindow,self.remoteWindow))){return now;}
+        if(self.acks.Len()>0||self.tell||(self.queue.Len()>0&&Delta(self.sendNext,self.SendUna())<self.SendCapacity())){return now;}
         var next=now+100;
         if(self.remoteWindow==0&&self.probeAt>0){next=Min(next,self.probeAt);}
         for i in 0..self.flight.Len(){if(self.flight[i].Fast>=2||self.flight[i].Sent==0){return now;}next=Min(next,self.flight[i].Resend);}return Max(now,next);
     }
 }
-pub fn Open(conversation:int64,mtu:int32,sendWindow:int32,receiveWindow:int32,pendingLimit:int32,messageLimit:int32)->Session{
+fn NewSession(conversation:int64,mtu:int32,sendWindow:int32,receiveWindow:int32,pendingLimit:int32,messageLimit:int32,controlled:bool)->Session{
     var error="";if(!ValidU32(conversation)||mtu<64||mtu>1400||sendWindow<1||sendWindow>256||receiveWindow<128||receiveWindow>256||pendingLimit<sendWindow||pendingLimit>4096||messageLimit<1||messageLimit>(mtu-24)*127){error="configuration";}
-    return new Session{Conversation:conversation,Mtu:mtu,SendWindow:sendWindow,ReceiveWindow:receiveWindow,PendingLimit:pendingLimit,MessageLimit:messageLimit,error:error,lastNow:-1,sendNext:0,receiveNext:0,remoteWindow:128,queue:[],flight:[],receiveBuffer:[],ready:[],acks:[],srtt:0,rttvar:0,rto:200,probeAt:0,probeWait:0,tell:false,sent:0,retried:0,fastRetried:0};
+    var cwnd=sendWindow as int64;var threshold:int64=0;if(controlled){cwnd=1;threshold=2;}
+    return new Session{Conversation:conversation,Mtu:mtu,SendWindow:sendWindow,ReceiveWindow:receiveWindow,PendingLimit:pendingLimit,MessageLimit:messageLimit,error:error,lastNow:-1,sendNext:0,receiveNext:0,remoteWindow:128,queue:[],flight:[],receiveBuffer:[],ready:[],acks:[],srtt:0,rttvar:0,rto:200,probeAt:0,probeWait:0,tell:false,sent:0,retried:0,fastRetried:0,controlled:controlled,cwnd:cwnd,ssthresh:threshold,increase:(mtu as int64)-24};
 }
-pub fn Default(conversation:int64)->Session{return Open(conversation,1200,64,128,512,131072);}
+pub fn Open(conversation:int64,mtu:int32,sendWindow:int32,receiveWindow:int32,pendingLimit:int32,messageLimit:int32)->Session{return NewSession(conversation,mtu,sendWindow,receiveWindow,pendingLimit,messageLimit,false);}
+pub fn OpenControlled(conversation:int64,mtu:int32,sendWindow:int32,receiveWindow:int32,pendingLimit:int32,messageLimit:int32)->Session{return NewSession(conversation,mtu,sendWindow,receiveWindow,pendingLimit,messageLimit,true);}
+pub fn Default(conversation:int64)->Session{return OpenControlled(conversation,1200,64,128,512,131072);}
 
 // Explicit single-peer nonblocking IPv4 UDP adapter. This is separate from
 // the socket-independent Session API: no handle is created by Open/Default.
@@ -238,12 +258,14 @@ pub class Endpoint{
         }return result;
     }
 }
-pub fn Bind(localAddress:string,conversation:int64,mtu:int32,sendWindow:int32,receiveWindow:int32,pendingLimit:int32,messageLimit:int32)->Endpoint{
-    const core=Open(conversation,mtu,sendWindow,receiveWindow,pendingLimit,messageLimit);const protocol=core.Status();
+fn BindMode(localAddress:string,conversation:int64,mtu:int32,sendWindow:int32,receiveWindow:int32,pendingLimit:int32,messageLimit:int32,controlled:bool)->Endpoint{
+    const core=NewSession(conversation,mtu,sendWindow,receiveWindow,pendingLimit,messageLimit,controlled);const protocol=core.Status();
     var handle:int64=0;var error=protocol.Error.AsBytes().AsString();var local="";
     if(protocol.Ok){const opened=Net.TryUdpBind(localAddress);if(!Result.IsOk(opened)){error=Result.ErrorOr(opened,"udp-bind");}else{handle=Result.UnwrapOr(opened,0 as int64);Net.UdpSetNonblocking(handle,true);local=Net.LocalAddr(handle);}}
     var poll=Bytes.New(16);var id=handle;for i in 0..8{poll[i]=(id%256) as int32;id/=256;}poll[8]=1;
     var size:int32=0;if(handle>0){size=mtu;}
     return new Endpoint{handle:handle,error:error,local:local,remote:"",peer:Bytes.New(0),source:Bytes.New(8),buffer:Bytes.New(size),poll:poll,core:core,lastNow:-1,read:0,written:0,foreign:0,malformed:0,truncated:0,blocked:0,pressure:0};
 }
-pub fn BindLoopback(conversation:int64)->Endpoint{return Bind("127.0.0.1:0",conversation,1200,64,128,512,131072);}
+pub fn Bind(localAddress:string,conversation:int64,mtu:int32,sendWindow:int32,receiveWindow:int32,pendingLimit:int32,messageLimit:int32)->Endpoint{return BindMode(localAddress,conversation,mtu,sendWindow,receiveWindow,pendingLimit,messageLimit,false);}
+pub fn BindControlled(localAddress:string,conversation:int64,mtu:int32,sendWindow:int32,receiveWindow:int32,pendingLimit:int32,messageLimit:int32)->Endpoint{return BindMode(localAddress,conversation,mtu,sendWindow,receiveWindow,pendingLimit,messageLimit,true);}
+pub fn BindLoopback(conversation:int64)->Endpoint{return BindControlled("127.0.0.1:0",conversation,1200,64,128,512,131072);}

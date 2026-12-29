@@ -39,3 +39,16 @@ fn BoundUdpRelayLossReorderDuplicatesAndPeerValidation(){
     a.Close();a.Close();b.Close();Net.Close(relay);Assert(!a.Status().Open);AssertEq(a.Status().Protocol.InFlight,0);AssertEq(a.Status().Protocol.Queued,0);AssertEq(a.Wait(0),-2);AssertEq(a.NextUpdate(0),-1);AssertEq(a.Send(b"x"),"closed");Assert(!a.Pump(0,1).Ok);
     const rebound=kcp.Bind(aa,55,256,16,128,64,4096);Assert(rebound.Status().Open);rebound.Close();
 }
+
+@Test
+fn DefaultControlledDirectUdpStartsOneSegmentThenGrows(){
+    const a=kcp.BindLoopback(66);const b=kcp.BindLoopback(66);Assert(a.Status().Open&&b.Status().Open);
+    Assert(a.Status().Protocol.CongestionControlled&&b.Status().Protocol.CongestionControlled);
+    AssertEq(a.ConnectPeer(b.Status().Local),"");AssertEq(b.ConnectPeer(a.Status().Local),"");AssertEq(a.Send(Data(2500,101)),"");
+    const first=a.Pump(0,16);Assert(first.Ok);AssertEq(first.Written,1);AssertEq(a.Status().Protocol.CongestionWindow,1);
+    AssertEq(b.Wait(1000),1);const br=b.Pump(10,16);Assert(br.Ok);Assert(!b.Receive().Ready);
+    AssertEq(a.Wait(1000),1);const second=a.Pump(20,16);Assert(second.Ok);AssertEq(second.Written,2);AssertEq(a.Status().Protocol.CongestionWindow,2);
+    AssertEq(b.Wait(1000),1);Assert(b.Pump(30,16).Ok);const message=b.Receive();Assert(message.Ready);Check(message.Data,2500,101);
+    AssertEq(a.Wait(1000),1);Assert(a.Pump(40,16).Ok);AssertEq(a.Status().Protocol.InFlight,0);
+    a.Close();b.Close();
+}

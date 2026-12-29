@@ -32,7 +32,7 @@ validates u32 conversation (both peers agree), MTU 64–1400, send window 1–25
 receive window 128–256 (canonical message-mode minimum), pending segments
 at least the send window and at most 4096, and message bytes 1 through
 127 × (MTU−24). `Default`: MTU1200, send64, receive128, pending512,
-message limit131072. Empty messages are permitted and distinguishable
+message limit131072, congestion window initially one segment. Empty messages are permitted and distinguishable
 from no message. No input/output buffers are borrowed after the call.
 
 - `Send(bytes)`: empty error string on acceptance; explicit backpressure or
@@ -69,9 +69,19 @@ send window + 2 datagrams. At maximum config raw queued sender payload is
 or host queues. Retries are bounded to 20 transmissions per flight; a dead
 link becomes explicit terminal failure. The implementation performs ordinary
 RTT/RTO backoff with 100 ms minimum and ACK-triggered fast retransmission,
-and honors both peer wnd and local send window. Congestion control,
-pacing/priority, adaptive MTU, output datagram coalescing and stream mode are
-**not implemented**; do not deploy uncontrolled traffic to the Internet.
+and honors peer wnd and local send window. From 0.3, `Default` and
+`BindLoopback` select congestion-controlled mode. For explicit configuration,
+`OpenControlled` and `BindControlled` add canonical-style slow start,
+additive-increase credit on advancing cumulative ACK, fast-retransmission
+threshold adjustment and timeout collapse to one segment; the effective
+admission window is min(peer wnd, local send window, congestion window).
+Already-sent segments stay tracked after contraction. `Status` exposes
+congestion mode, window and slow-start threshold. Explicit `Open` and
+`Bind` retain fixed-window mode for controlled links/diagnostics; do not
+deploy this mode uncontrolled on shared Internet links.
+Pacing/priority, measured fairness, adaptive MTU, output datagram coalescing
+and stream mode are **not implemented**. A congestion window is not a
+guarantee of production network fairness or host rate limitation.
 The conversation field is not authentication, encryption, peer verification,
 handshake, replay protection or anti-amplification. Integrators must supply
 appropriate rate limits/authenticated admission and application security.
@@ -97,7 +107,8 @@ fn main(){
 
 `Bind(localAddress, conversation, mtu, sendWindow, receiveWindow, pendingLimit,
 messageLimit)` is an explicit recoverable numeric IPv4 bind; pass
-`127.0.0.1:0` for ephemeral local-only use. No implicit public listener.
+`127.0.0.1:0` for ephemeral local-only use. No implicit public listener. Prefer `BindControlled` with the same arguments
+for an explicitly configured congestion-controlled endpoint.
 `ConnectPeer(numericIPv4Port)` accepts one exact numeric unicast destination
 with nonzero port and may only succeed once. No DNS, IPv6, unsolicited peer
 discovery or address migration. Only datagrams from the exact configured
@@ -140,8 +151,8 @@ in this repository. Copyright/reference license is retained in LICENSE.
 len:u32 then payload. Compound input is supported; output is single-segment
 datagrams. Fragment counts, cumulative ack, receive ordering and zero-window
 probe behavior are interoperable with message-mode canonical C for the
-verified subset using congestion-disabled settings, not an assertion of exact
-KCP timer/congestion algorithm identity.
+verified subset in both congestion-disabled and congestion-enabled settings,
+not an assertion of exact KCP timer/congestion algorithm identity.
 
 Actual Wang VM/native tests and independent compiled original C peer
 covered bidirectional fragmentation, binary/empty messages, packet
