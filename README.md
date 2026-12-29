@@ -4,7 +4,9 @@ A bounded, message-mode KCP reliable datagram engine implemented in Wang.
 The engine is transport-independent: pass UDP payloads (or an in-memory
 transport) through `Input`, call `Update` with a monotonic clock and send
 the returned datagrams. No socket, background thread, network listener or
-third-party native dependency is created by the engine.
+third-party native dependency is created by the engine. An explicit optional
+nonblocking IPv4 UDP endpoint adapter is also available; only its Bind
+call creates a socket.
 
 [中文](README-CN.md) · [Plan/evidence](PLAN.md)
 
@@ -49,6 +51,8 @@ from no message. No input/output buffers are borrowed after the call.
 - `Receive()`: explicit `Ok/Ready/Error/Data` complete ordered message;
   no partial fragment exposure. Drain until not ready. Malformed contiguous
   fragment chains/message overflow fail closed and terminate that session.
+- `Close()`: terminal idempotent release of queued data, flight, receive and
+  ACK buffers; pure Session has no OS handle.
 - `NextUpdate(now)`: advisory deadline in absolute monotonic ms, at most
   100 ms when idle; invoke earlier on send/input, typically 10 ms scheduling
   for low latency. `Status()` gives bounded queue/reorder/ACK counts, sequence,
@@ -71,6 +75,58 @@ pacing/priority, adaptive MTU, output datagram coalescing and stream mode are
 The conversation field is not authentication, encryption, peer verification,
 handshake, replay protection or anti-amplification. Integrators must supply
 appropriate rate limits/authenticated admission and application security.
+
+## Optional native UDP adapter (0.2)
+
+```wang
+import kcp;
+import os;
+
+fn main(){
+    // Ephemeral local-only bind; configure an already-known peer explicitly.
+    const endpoint=kcp.BindLoopback(12345);
+    Assert(endpoint.Status().Open);
+    // Replace this example with your verified local server/relay endpoint.
+    AssertEq(endpoint.ConnectPeer("127.0.0.1:8910"),"");
+    AssertEq(endpoint.Send(b"hello"),"");
+    const result=endpoint.Pump(os.monotonic_ms(),32);
+    Assert(result.Ok);
+    endpoint.Close();
+}
+```
+
+`Bind(localAddress, conversation, mtu, sendWindow, receiveWindow, pendingLimit,
+messageLimit)` is an explicit recoverable numeric IPv4 bind; pass
+`127.0.0.1:0` for ephemeral local-only use. No implicit public listener.
+`ConnectPeer(numericIPv4Port)` accepts one exact numeric unicast destination
+with nonzero port and may only succeed once. No DNS, IPv6, unsolicited peer
+discovery or address migration. Only datagrams from the exact configured
+source IP and port enter the protocol; this is **not authentication**.
+
+`Pump(now, maxRead)` processes at most 1..256 nonblocking reads, each capped
+at the configured MTU. Truncated datagrams are consumed and discarded
+individually; foreign-source and malformed packets never enter the session.
+The bounded output array is submitted to the exact configured peer. A
+would-block send is treated as network loss (KCP retransmits data); a
+terminal socket or protocol error closes the handle and preserves partial
+I/O counts in its result. `Status` has protocol and cumulative I/O counters,
+including truncation, foreign, malformed, protocol ACK backpressure and
+send would-block. `Receive` drains complete messages. `Wait(timeoutMs)`
+uses native UDP read readiness, accepts 0..1000ms, and returns 1/0/-2 for
+ready/timeout/error; use `NextUpdate` to limit sleep to protocol deadlines.
+`Close()` is idempotent and releases that socket plus internal queue/buffer
+storage. Calls are serialized by the endpoint owner. No other process or
+background task is started.
+
+Requires Wang's checked `Net.TryUdpBind`, owned `TryUdpRecvFrom` /
+`TryUdpSendTo`, `UdpSetNonblocking` and `UdpPoll` peer-window APIs
+(the checked bind in core `6d03c20`). The actual M4 VM/native gate uses
+only literal loopback ephemeral endpoints and an owned UDP relay:
+`wang test tests/Udp.test.wang --strict --native -j 1` or
+`wang build tools/UdpProbe.wang -o build/UdpProbe` then the resulting CLI.
+The relay deliberately drops first packets, reverses and duplicates
+datagrams, rejects wrong-source/oversize/malformed input, closes and
+rebinds. No public/WAN/Windows/Linux execution or performance claim.
 
 ## Canonical wire and interoperability
 
@@ -102,5 +158,5 @@ python3 tools/VerifyCanonical.py --reference build/KcpReference --peer build/Pee
 ```
 
 The C fixture is local deterministic virtual-time only and cleans its owned
-scratch; platform performance, live UDP transport and production game-server
-acceptance are separate work.
+scratch; platform performance, WAN behavior and production game-server acceptance
+are separate work. Local UDP VM/native adapter is independently tested above.

@@ -14,3 +14,10 @@ this implementation; authenticate admission, rate-limit and secure the host.
 Use tiny deterministic Wang strict VM/native checks and exact original C
 reference fixture when modifying wire behavior; no expensive Actions or
 unbounded processes, sockets, queues or disk. Keep PLAN evidence scoped.
+
+Optional UDP endpoint: BindLoopback or explicit literal IPv4 Bind, ConnectPeer
+once (fixed exact source/port, not auth), Pump with 1..256 reads and monotonic
+ms, Wait bounded by NextUpdate and 1000ms, Receive until empty, Close idempotent.
+Never accept truncated or foreign datagrams, do not automatically bind public
+interfaces or migrate peer address. Use owned bytes/peer descriptors for Wang
+UDP host calls; actual local relay test covers dropped/reversed/duplicate packets.
