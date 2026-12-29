@@ -1,0 +1,167 @@
+// MIT KCP wire-compatible bounded message-mode ARQ.
+// Implements the published protocol independently in Wang; see LICENSE and
+// pinned interoperability reference in README. No internal socket/thread.
+fn Wrap(v:int64)->int64{var n=v%4294967296;if(n<0){n+=4294967296;}return n;}
+fn Delta(a:int64,b:int64)->int64{const n=Wrap(a-b);if(n>=2147483648){return n-4294967296;}return n;}
+fn ValidU32(v:int64)->bool{return v>=0&&v<4294967296;}
+fn Read16(data:bytes,at:int32)->int64{return (data[at] as int64)+(data[at+1] as int64)*256;}
+fn Read32(data:bytes,at:int32)->int64{return Read16(data,at)+Read16(data,at+2)*65536;}
+fn Max(a:int64,b:int64)->int64{if(a>b){return a;}return b;}
+fn Min(a:int64,b:int64)->int64{if(a<b){return a;}return b;}
+fn Abs(v:int64)->int64{if(v<0){return -v;}return v;}
+fn Copy(data:bytes)->bytes{return data.Slice(0,data.Len());}
+
+class Wire{Cmd:int32;Frag:int32;Window:int64;Time:int64;Sequence:int64;Una:int64;Data:bytes;}
+class Parsed{Ok:bool;Error:string;Segments:[Wire];}
+fn Parse(data:bytes,conv:int64,mtu:int32,receiveWindow:int32,sendNext:int64)->Parsed{
+    if(data.Len()<24||data.Len()>mtu){return new Parsed{Ok:false,Error:"datagram-size",Segments:[]};}
+    var segments:[Wire]=[];var at:int32=0;
+    while(at<data.Len()){
+        if(data.Len()-at<24||Read32(data,at)!=conv){return new Parsed{Ok:false,Error:"wire-header",Segments:[]};}
+        const cmd=data[at+4];const frag=data[at+5];const n=Read32(data,at+20);const sn=Read32(data,at+12);const una=Read32(data,at+16);
+        if(cmd<81||cmd>84||n>mtu-24||n>data.Len()-at-24||Delta(una,sendNext)>0||
+            (cmd!=81&&(n!=0||frag!=0))||(cmd==82&&Delta(sn,sendNext)>=0)||
+            (cmd==81&&(frag>=127||frag>=receiveWindow))){
+            return new Parsed{Ok:false,Error:"wire-fields",Segments:[]};
+        }
+        const end=at+24+(n as int32);
+        segments.Push(new Wire{Cmd:cmd,Frag:frag,Window:Read16(data,at+6),Time:Read32(data,at+8),Sequence:sn,Una:una,Data:data.Slice(at+24,end)});
+        at=end;
+    }return new Parsed{Ok:true,Error:"",Segments:segments};
+}
+fn Packet(conv:int64,cmd:int32,frag:int32,window:int64,ts:int64,sn:int64,una:int64,data:bytes)->bytes{
+    var out=Bytes.New(24+data.Len());
+    for i in 0..4{var divisor:int64=1;for j in 0..i{divisor*=256;}out[i]=(conv/divisor%256) as int32;out[8+i]=(ts/divisor%256) as int32;out[12+i]=(sn/divisor%256) as int32;out[16+i]=(una/divisor%256) as int32;out[20+i]=((data.Len() as int64)/divisor%256) as int32;}
+    out[4]=cmd;out[5]=frag;out[6]=(window%256) as int32;out[7]=(window/256%256) as int32;
+    for i in 0..data.Len(){out[24+i]=data[i];}return out;
+}
+class Piece{Frag:int32;Data:bytes;}
+class Flight{Frag:int32;Data:bytes;Sequence:int64;LastTime:int64;Resend:int64;Rto:int64;Sent:int32;Fast:int32;}
+class Received{Frag:int32;Data:bytes;Sequence:int64;}
+class Ack{Sequence:int64;Time:int64;}
+pub class Output{Ok:bool;Error:string;Datagrams:[bytes];}
+pub class Message{Ok:bool;Ready:bool;Error:string;Data:bytes;}
+pub class Stats{Ok:bool;Error:string;Queued:int32;InFlight:int32;ReadySegments:int32;Reordered:int32;PendingAcks:int32;RemoteWindow:int64;SendNext:int64;ReceiveNext:int64;Rto:int64;Transmissions:int64;Retransmissions:int64;FastRetransmissions:int64;}
+pub class Session{
+    readonly Conversation:int64;readonly Mtu:int32;readonly SendWindow:int32;readonly ReceiveWindow:int32;readonly PendingLimit:int32;readonly MessageLimit:int32;
+    error:string;lastNow:int64;sendNext:int64;receiveNext:int64;remoteWindow:int64;
+    queue:[Piece];flight:[Flight];receiveBuffer:[Received];ready:[Received];acks:[Ack];
+    srtt:int64;rttvar:int64;rto:int64;probeAt:int64;probeWait:int64;tell:bool;
+    sent:int64;retried:int64;fastRetried:int64;
+    pub fn Status()->Stats{return new Stats{Ok:self.error=="",Error:self.error.AsBytes().AsString(),Queued:self.queue.Len(),InFlight:self.flight.Len(),ReadySegments:self.ready.Len(),Reordered:self.receiveBuffer.Len(),PendingAcks:self.acks.Len(),RemoteWindow:self.remoteWindow,SendNext:self.sendNext,ReceiveNext:self.receiveNext,Rto:self.rto,Transmissions:self.sent,Retransmissions:self.retried,FastRetransmissions:self.fastRetried};}
+    fn Clock(now:int64)->bool{return now>=0&&now>=self.lastNow&&now<=1000000000000;}
+    fn Window()->int64{return self.ReceiveWindow-self.ready.Len();}
+    fn SendUna()->int64{if(self.flight.Len()==0){return self.sendNext;}return self.flight[0].Sequence;}
+    pub fn Send(data:bytes)->string{
+        if(self.error!=""){return self.error.AsBytes().AsString();}
+        const n=data.Len();if(n>self.MessageLimit){return "message-too-large";}
+        const mss=self.Mtu-24;var count=(n+mss-1)/mss;if(count==0){count=1;}
+        if(count>127||self.queue.Len()+self.flight.Len()+count>self.PendingLimit){return "send-backpressure";}
+        for i in 0..count{const start=i*mss;var end=start+mss;if(end>n){end=n;}self.queue.Push(new Piece{Frag:count-i-1,Data:data.Slice(start,end)});}
+        return "";
+    }
+    fn UpdateRtt(rtt:int64){
+        if(rtt<0||rtt>60000){return;}
+        if(self.srtt==0){self.srtt=Max(1,rtt);self.rttvar=rtt/2;}
+        else{const diff=Abs(rtt-self.srtt);self.rttvar=(3*self.rttvar+diff)/4;self.srtt=Max(1,(7*self.srtt+rtt)/8);}
+        self.rto=Min(60000,Max(100,self.srtt+Max(10,4*self.rttvar)));
+    }
+    fn FlightIndex(sn:int64)->int32{for i in 0..self.flight.Len(){if(self.flight[i].Sequence==sn){return i;}}return -1;}
+    fn Acknowledge(sn:int64,ts:int64){
+        for i in 0..self.acks.Len(){if(self.acks[i].Sequence==sn){if(Delta(ts,self.acks[i].Time)>=0){self.acks[i].Time=ts;}return;}}
+        self.acks.Push(new Ack{Sequence:sn,Time:ts});
+    }
+    fn Promote(){
+        while(self.ready.Len()<self.ReceiveWindow){
+            var found:int32=-1;for i in 0..self.receiveBuffer.Len(){if(self.receiveBuffer[i].Sequence==self.receiveNext){found=i;break;}}
+            if(found<0){break;}const item=self.receiveBuffer[found];self.ready.Push(new Received{Frag:item.Frag,Sequence:item.Sequence,Data:Copy(item.Data)});self.receiveBuffer.Remove(found);self.receiveNext=Wrap(self.receiveNext+1);
+        }
+    }
+    pub fn Input(now:int64,data:bytes)->string{
+        if(self.error!=""){return self.error.AsBytes().AsString();}
+        if(!self.Clock(now)){return "clock";}
+        const parsed=Parse(data,self.Conversation,self.Mtu,self.ReceiveWindow,self.sendNext);if(!parsed.Ok){return parsed.Error.AsBytes().AsString();}
+        // Validate a complete compound datagram and ACK budget before mutation.
+        var potential:Map<int64,bool> = Map.New();for i in 0..self.acks.Len(){potential.Set(self.acks[i].Sequence,true);}
+        for i in 0..parsed.Segments.Len(){const p=parsed.Segments[i];const distance=Delta(p.Sequence,self.receiveNext);if(p.Cmd==81&&distance>=0-self.ReceiveWindow&&distance<self.ReceiveWindow){potential.Set(p.Sequence,true);}}
+        if(potential.Len()>self.ReceiveWindow*2){return "ack-backpressure";}
+        self.lastNow=now;var maxAck:int64=-1;
+        for i in 0..parsed.Segments.Len(){
+            const p=parsed.Segments[i];self.remoteWindow=p.Window;
+            if(p.Cmd==82){const at=self.FlightIndex(p.Sequence);if(at>=0){const f=self.flight[at];if(f.Sent==1&&p.Time==Wrap(f.LastTime)){self.UpdateRtt(now-f.LastTime);}
+                if(maxAck<0||Delta(p.Sequence,maxAck)>0){maxAck=p.Sequence;}}}
+            // Reliable cumulative acknowledgement (UNA) and selective ACK.
+            const cumulative=Delta(p.Una,self.SendUna())>0&&Delta(p.Una,self.sendNext)<=0;
+            var j:int32=0;while(j<self.flight.Len()){
+                const sn=self.flight[j].Sequence;if((cumulative&&Delta(sn,p.Una)<0)||(p.Cmd==82&&sn==p.Sequence)){self.flight.Remove(j);}
+                else{j+=1;}
+            }
+            if(p.Cmd==81){
+                const distance=Delta(p.Sequence,self.receiveNext);
+                if(distance>=0-self.ReceiveWindow&&distance<self.ReceiveWindow){
+                    self.Acknowledge(p.Sequence,p.Time);
+                    if(distance>=0){var exists=false;for r in 0..self.receiveBuffer.Len(){if(self.receiveBuffer[r].Sequence==p.Sequence){exists=true;break;}}
+                        if(!exists&&self.receiveBuffer.Len()<self.ReceiveWindow){self.receiveBuffer.Push(new Received{Frag:p.Frag,Sequence:p.Sequence,Data:Copy(p.Data)});}
+                    }
+                }
+            }else if(p.Cmd==83){self.tell=true;}
+        }
+        if(maxAck>=0){for i in 0..self.flight.Len(){if(Delta(self.flight[i].Sequence,maxAck)<0){self.flight[i].Fast+=1;}}}
+        self.Promote();return "";
+    }
+    pub fn Receive()->Message{
+        if(self.error!=""){return new Message{Ok:false,Ready:false,Error:self.error.AsBytes().AsString(),Data:Bytes.New(0)};}
+        if(self.ready.Len()==0){return new Message{Ok:true,Ready:false,Error:"",Data:Bytes.New(0)};}
+        const count=self.ready[0].Frag+1;var n:int32=0;const available=Min(count,self.ready.Len()) as int32;
+        for i in 0..available{
+            if(self.ready[i].Frag!=count-i-1){self.error="fragment-chain";return new Message{Ok:false,Ready:false,Error:"fragment-chain",Data:Bytes.New(0)};}
+            n+=self.ready[i].Data.Len();if(n>self.MessageLimit){self.error="message-limit";return new Message{Ok:false,Ready:false,Error:"message-limit",Data:Bytes.New(0)};}
+        }
+        if(count>self.ready.Len()){return new Message{Ok:true,Ready:false,Error:"",Data:Bytes.New(0)};}
+        const full=self.Window()==0;var out=Bytes.New(n);var cursor:int32=0;
+        for i in 0..count{const piece=self.ready.Remove(0);for k in 0..piece.Data.Len(){out[cursor]=piece.Data[k];cursor+=1;}}
+        self.Promote();if(full&&self.Window()>0){self.tell=true;}return new Message{Ok:true,Ready:true,Error:"",Data:out};
+    }
+    pub fn Update(now:int64)->Output{
+        if(self.error!=""||!self.Clock(now)){var error="clock";if(self.error!=""){error=self.error.AsBytes().AsString();}return new Output{Ok:false,Error:error,Datagrams:[]};}
+        // Failure is explicit and fail-closed. A dead peer never grows queues.
+        for i in 0..self.flight.Len(){const f=self.flight[i];if(f.Sent>=20&&(now>=f.Resend||f.Fast>=2)){self.error="dead-link";return new Output{Ok:false,Error:"dead-link",Datagrams:[]};}}
+        self.lastNow=now;var out:[bytes]=[];const wnd=self.Window();const ts=Wrap(now);const una=self.receiveNext;
+        for i in 0..self.acks.Len(){const a=self.acks[i];out.Push(Packet(self.Conversation,82,0,wnd,a.Time,a.Sequence,una,Bytes.New(0)));}
+        self.acks=[];
+        if(self.remoteWindow==0){
+            if(self.probeWait==0){self.probeWait=5000;self.probeAt=now+self.probeWait;}
+            else if(now>=self.probeAt){out.Push(Packet(self.Conversation,83,0,wnd,0,0,una,Bytes.New(0)));self.probeWait=Min(120000,self.probeWait+Max(5000,self.probeWait/2));self.probeAt=now+self.probeWait;}
+        }else{self.probeWait=0;self.probeAt=0;}
+        if(self.tell){out.Push(Packet(self.Conversation,84,0,wnd,0,0,una,Bytes.New(0)));self.tell=false;}
+        const window=Min(self.SendWindow,self.remoteWindow);
+        while(self.queue.Len()>0&&Delta(self.sendNext,self.SendUna())<window&&self.flight.Len()<self.SendWindow){
+            const piece=self.queue.Remove(0);self.flight.Push(new Flight{Frag:piece.Frag,Data:Copy(piece.Data),Sequence:self.sendNext,LastTime:now,Resend:now,Rto:self.rto,Sent:0,Fast:0});self.sendNext=Wrap(self.sendNext+1);
+        }
+        for i in 0..self.flight.Len(){
+            var send=false;var timeout=false;var fast=false;
+            if(self.flight[i].Sent==0){send=true;}
+            else if(now>=self.flight[i].Resend){send=true;timeout=true;}
+            else if(self.flight[i].Fast>=2){send=true;fast=true;}
+            if(send){
+                if(self.flight[i].Sent>0){self.retried+=1;}if(fast){self.fastRetried+=1;}
+                if(timeout){self.flight[i].Rto=Min(60000,self.flight[i].Rto+Max(100,self.flight[i].Rto/2));}
+                self.flight[i].Sent+=1;self.flight[i].LastTime=now;self.flight[i].Resend=now+self.flight[i].Rto;self.flight[i].Fast=0;
+                const f=self.flight[i];out.Push(Packet(self.Conversation,81,f.Frag,wnd,ts,f.Sequence,una,f.Data));self.sent+=1;
+            }
+        }
+        return new Output{Ok:true,Error:"",Datagrams:out};
+    }
+    pub fn NextUpdate(now:int64)->int64{
+        if(self.error!=""||!self.Clock(now)){return -1;}
+        if(self.acks.Len()>0||self.tell||(self.queue.Len()>0&&Delta(self.sendNext,self.SendUna())<Min(self.SendWindow,self.remoteWindow))){return now;}
+        var next=now+100;
+        if(self.remoteWindow==0&&self.probeAt>0){next=Min(next,self.probeAt);}
+        for i in 0..self.flight.Len(){if(self.flight[i].Fast>=2||self.flight[i].Sent==0){return now;}next=Min(next,self.flight[i].Resend);}return Max(now,next);
+    }
+}
+pub fn Open(conversation:int64,mtu:int32,sendWindow:int32,receiveWindow:int32,pendingLimit:int32,messageLimit:int32)->Session{
+    var error="";if(!ValidU32(conversation)||mtu<64||mtu>1400||sendWindow<1||sendWindow>256||receiveWindow<128||receiveWindow>256||pendingLimit<sendWindow||pendingLimit>4096||messageLimit<1||messageLimit>(mtu-24)*127){error="configuration";}
+    return new Session{Conversation:conversation,Mtu:mtu,SendWindow:sendWindow,ReceiveWindow:receiveWindow,PendingLimit:pendingLimit,MessageLimit:messageLimit,error:error,lastNow:-1,sendNext:0,receiveNext:0,remoteWindow:128,queue:[],flight:[],receiveBuffer:[],ready:[],acks:[],srtt:0,rttvar:0,rto:200,probeAt:0,probeWait:0,tell:false,sent:0,retried:0,fastRetried:0};
+}
+pub fn Default(conversation:int64)->Session{return Open(conversation,1200,64,128,512,131072);}

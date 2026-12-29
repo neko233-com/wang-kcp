@@ -1,0 +1,16 @@
+---
+name: wang-kcp
+description: Implement and verify bounded reliable message-mode KCP sessions using Wang and explicit datagram transport.
+---
+Read README.md and src/Kcp.wang for exact API; use a lock-pinned package and
+one session owner. Choose matching conversation/MTU and bounded send/receive
+windows/message budgets. Send accepts into queue, not remote delivery.
+Pass each actual datagram intact to Input with nondecreasing monotonic ms.
+Call Update and transmit all returned datagrams; use NextUpdate, drain
+Receive until not ready, handle terminal dead-link/fragment errors and
+application backpressure. Do not mutate session internals or use wall clock.
+KCP is not cryptography, authentication or a congestion-control mechanism in
+this implementation; authenticate admission, rate-limit and secure the host.
+Use tiny deterministic Wang strict VM/native checks and exact original C
+reference fixture when modifying wire behavior; no expensive Actions or
+unbounded processes, sockets, queues or disk. Keep PLAN evidence scoped.

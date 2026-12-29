@@ -1,0 +1,28 @@
+// Local test harness only: bounded commands over owned parent process stdio.
+import "../src/Kcp.wang" as kcp;
+import os;
+fn Time(text:string)->int64{
+    var n:int64=0;if(text.AsBytes().Len()==0||text.AsBytes().Len()>13){return -1;}
+    const raw=text.AsBytes();for i in 0..raw.Len(){const c=raw[i];if(c<48||c>57){return -1;}n=n*10+(c-48) as int64;}return n;
+}
+fn Reply(text:string){os.stdio_write("stdout",text+"\n");}
+fn main(){
+    const session=kcp.Open(305419896,256,128,128,1024,16384);
+    for step in 0..50000{
+        const line=Io.ReadLine();if(line==""||line=="quit"){Reply("BYE");return;}
+        if(line.AsBytes().Len()>33000){Reply("ERR line-limit");continue;}
+        const p=line.Split(" ");const op=p.Get(0);
+        if(op=="send"&&p.Len()==2){
+            var data=Bytes.New(0);if(p.Get(1)!="-"){data=Crypto.HexDecodeBytes(p.Get(1));}
+            const error=session.Send(data);if(error!=""){Reply("ERR "+error);}else{Reply("OK");}
+        }else if(op=="input"&&p.Len()==3){
+            const data=Crypto.HexDecodeBytes(p.Get(2));const error=session.Input(Time(p.Get(1)),data);if(error!=""){Reply("ERR "+error);}else{Reply("OK");}
+        }else if(op=="tick"&&p.Len()==2){
+            const out=session.Update(Time(p.Get(1)));if(!out.Ok){Reply("ERR "+out.Error);continue;}var text="P";for i in 0..out.Datagrams.Len(){text+=" "+Crypto.HexEncode(out.Datagrams[i]);}Reply(text);
+        }else if(op=="recv"&&p.Len()==1){
+            const result=session.Receive();if(!result.Ok){Reply("ERR "+result.Error);}else if(!result.Ready){Reply("NONE");}else if(result.Data.Len()==0){Reply("M -");}else{Reply("M "+Crypto.HexEncode(result.Data));}
+        }else if(op=="stats"&&p.Len()==1){
+            const s=session.Status();Reply("S "+ToString(s.Queued)+" "+ToString(s.InFlight)+" "+ToString(s.ReadySegments)+" "+ToString(s.Reordered)+" "+ToString(s.RemoteWindow)+" "+ToString(s.Transmissions)+" "+ToString(s.Retransmissions)+" "+ToString(s.FastRetransmissions));
+        }else{Reply("ERR op");}
+    }Reply("ERR command-limit");os.exit(1);
+}

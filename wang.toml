@@ -1,0 +1,5 @@
+[package]
+name = "kcp"
+version = "0.1.0"
+entry = "src/Kcp.wang"
+description = "Bounded reliable message-mode KCP wire protocol in Wang"
