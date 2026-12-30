@@ -5,6 +5,8 @@ Wang 实现的有界 KCP 可靠消息协议核心。支持经典 24 字节小端
 探测。纯协议核心不创建套接字、后台线程或监听器，调用方控制 UDP 及单调时间。
 英文详细契约见 [README](README.md)，阶段证据见 [PLAN](PLAN.md)。
 
+消费者的 `[dependencies]` 键及代码导入名统一为 `Kcp`（PascalCase），发行包名仍为 `kcp`；系统标准模块使用 `OperatingSystem`。Git 地址与已锁定包身份不变。
+
 调用 `Open` / `Default` 创建单所有者会话，`Send` 返回明确背压或错误，
 `Input(now, datagram)` 接收完整数据报并先验证所有包头，`Update(now)`
 产生待发送数据报，`Receive` 返回明确的完整有序消息或尚未就绪。

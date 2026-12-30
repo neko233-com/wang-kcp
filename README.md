@@ -12,15 +12,17 @@ call creates a socket.
 
 ## Usage
 
+Use the exact PascalCase dependency alias `Kcp` in the consumer's `[dependencies]` table (with a reviewed pinned Git dependency or local path). The distribution identity remains `kcp`; the repository and package version are unchanged. Import the compiler-owned `OperatingSystem` name directly.
+
 ```wang
-import kcp;
-import os;
+import Kcp;
+import OperatingSystem;
 
 fn main(){
-    const session=kcp.Default(0x12345678);
+    const session=Kcp.Default(0x12345678);
     Assert(session.Status().Ok);
     AssertEq(session.Send(b"message"),"");
-    const output=session.Update(os.monotonic_ms());
+    const output=session.Update(OperatingSystem.monotonic_ms());
     Assert(output.Ok);
     // The caller sends every output.Datagrams[i] with an explicit transport.
     // On receipt call session.Input(now, packet); then drain session.Receive().
@@ -89,17 +91,17 @@ appropriate rate limits/authenticated admission and application security.
 ## Optional native UDP adapter (0.2)
 
 ```wang
-import kcp;
-import os;
+import Kcp;
+import OperatingSystem;
 
 fn main(){
     // Ephemeral local-only bind; configure an already-known peer explicitly.
-    const endpoint=kcp.BindLoopback(12345);
+    const endpoint=Kcp.BindLoopback(12345);
     Assert(endpoint.Status().Open);
     // Replace this example with your verified local server/relay endpoint.
     AssertEq(endpoint.ConnectPeer("127.0.0.1:8910"),"");
     AssertEq(endpoint.Send(b"hello"),"");
-    const result=endpoint.Pump(os.monotonic_ms(),32);
+    const result=endpoint.Pump(OperatingSystem.monotonic_ms(),32);
     Assert(result.Ok);
     endpoint.Close();
 }
@@ -133,8 +135,8 @@ Requires Wang's checked `Net.TryUdpBind`, owned `TryUdpRecvFrom` /
 `TryUdpSendTo`, `UdpSetNonblocking` and `UdpPoll` peer-window APIs
 (the checked bind in core `6d03c20`). The actual M4 VM/native gate uses
 only literal loopback ephemeral endpoints and an owned UDP relay:
-`wang test tests/Udp.test.wang --strict --native -j 1` or
-`wang build tools/UdpProbe.wang -o build/UdpProbe` then the resulting CLI.
+`CWANG=0 wang test tests/Udp.test.wang --strict --native -j 1` or
+`CWANG=0 wang build tools/UdpProbe.wang -o build/UdpProbe` then the resulting CLI.
 The relay deliberately drops first packets, reverses and duplicates
 datagrams, rejects wrong-source/oversize/malformed input, closes and
 rebinds. No public/WAN/Windows/Linux execution or performance claim.
@@ -160,9 +162,9 @@ drop/reorder/duplicates, compound input, timestamp wrap, fast retransmission
 and held zero-window recovery. See PLAN for exact receipts and limits.
 
 ```sh
-wang test tests --strict -j 1
-wang test tests --strict --native -j 1
-wang build tools/Peer.wang -o build/Peer
+CWANG=0 wang test tests --strict -j 1
+CWANG=0 wang test tests --strict --native -j 1
+CWANG=0 wang build tools/Peer.wang -o build/Peer
 # Put the exact pinned ikcp.c, ikcp.h, LICENSE in build/KcpReference manually.
 # The harness SHA-checks all three before compiling the small C reference.
 python3 tools/VerifyCanonical.py --reference build/KcpReference --peer build/Peer/kcp --wang /path/to/wang

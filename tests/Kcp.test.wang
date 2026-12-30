@@ -1,20 +1,20 @@
-import "../src/Kcp.wang" as kcp;
+import "../src/Kcp.wang" as Kcp;
 fn BytesOf(n:int32)->bytes{var data=Bytes.New(n);for i in 0..n{data[i]=(i*37+19)%256;}return data;}
 fn Check(data:bytes,n:int32){AssertEq(data.Len(),n);for i in 0..n{AssertEq(data[i],(i*37+19)%256);}}
-fn Deliver(target:kcp.Session,now:int64,packet:bytes){AssertEq(target.Input(now,packet),"");}
+fn Deliver(target:Kcp.Session,now:int64,packet:bytes){AssertEq(target.Input(now,packet),"");}
 @Test
 fn CanonicalLittleEndianHeaderAndInvalidCompoundAtomicity(){
-    const a=kcp.Open(305419896,256,8,128,64,4096);Assert(a.Status().Ok);AssertEq(a.Send(b"abc"),"");const f=a.Update(1000);Assert(f.Ok);AssertEq(f.Datagrams.Len(),1);
+    const a=Kcp.Open(305419896,256,8,128,64,4096);Assert(a.Status().Ok);AssertEq(a.Send(b"abc"),"");const f=a.Update(1000);Assert(f.Ok);AssertEq(f.Datagrams.Len(),1);
     AssertEq(Crypto.HexEncode(f.Datagrams[0]),"7856341251008000e8030000000000000000000003000000616263");
-    const b=kcp.Open(305419896,256,8,128,64,4096);var bad=Bytes.New(f.Datagrams[0].Len()+1);for i in 0..f.Datagrams[0].Len(){bad[i]=f.Datagrams[0][i];}
+    const b=Kcp.Open(305419896,256,8,128,64,4096);var bad=Bytes.New(f.Datagrams[0].Len()+1);for i in 0..f.Datagrams[0].Len(){bad[i]=f.Datagrams[0][i];}
     Assert(b.Input(1000,bad)!="");AssertEq(b.Status().ReadySegments,0);AssertEq(b.Status().PendingAcks,0);AssertEq(b.Status().ReceiveNext,0);
     Deliver(b,1000,f.Datagrams[0]);const r=b.Receive();Assert(r.Ok&&r.Ready);AssertEq(r.Data.AsString(),"abc");
     const ack=b.Update(1001);AssertEq(ack.Datagrams.Len(),1);AssertEq(Crypto.HexEncode(ack.Datagrams[0]),"7856341252008000e8030000000000000100000000000000");Deliver(a,1001,ack.Datagrams[0]);AssertEq(a.Status().InFlight,0);
-    Assert(!a.Update(1000).Ok);Assert(!kcp.Open(0,63,8,128,64,4096).Status().Ok);
+    Assert(!a.Update(1000).Ok);Assert(!Kcp.Open(0,63,8,128,64,4096).Status().Ok);
 }
 @Test
 fn FragmentLossReorderDuplicateAndFastRetransmit(){
-    const a=kcp.Open(9,256,8,128,64,4096);const b=kcp.Open(9,256,8,128,64,4096);
+    const a=Kcp.Open(9,256,8,128,64,4096);const b=Kcp.Open(9,256,8,128,64,4096);
     AssertEq(a.Send(BytesOf(800)),"");const first=a.Update(0);AssertEq(first.Datagrams.Len(),4);
     Deliver(b,10,first.Datagrams[3]);Deliver(b,10,first.Datagrams[3]);Assert(!b.Receive().Ready);
     const ack1=b.Update(10);AssertEq(ack1.Datagrams.Len(),1);Deliver(a,10,ack1.Datagrams[0]);
@@ -27,16 +27,16 @@ fn FragmentLossReorderDuplicateAndFastRetransmit(){
 }
 @Test
 fn TimeWrapTimeoutDeadLinkAndBoundedQueue(){
-    const a=kcp.Open(11,256,2,128,2,400);AssertEq(a.Send(BytesOf(400)),"");AssertEq(a.Send(b"x"),"send-backpressure");AssertEq(a.Send(BytesOf(401)),"message-too-large");
-    const b=kcp.Open(11,256,2,128,2,400);const now:int64=4294967290;const first=a.Update(now);AssertEq(first.Datagrams.Len(),2);AssertEq(a.NextUpdate(now),now+100);
+    const a=Kcp.Open(11,256,2,128,2,400);AssertEq(a.Send(BytesOf(400)),"");AssertEq(a.Send(b"x"),"send-backpressure");AssertEq(a.Send(BytesOf(401)),"message-too-large");
+    const b=Kcp.Open(11,256,2,128,2,400);const now:int64=4294967290;const first=a.Update(now);AssertEq(first.Datagrams.Len(),2);AssertEq(a.NextUpdate(now),now+100);
     const retry=a.Update(now+201);AssertEq(retry.Datagrams.Len(),2);AssertEq(a.Status().Retransmissions,2);for i in 0..retry.Datagrams.Len(){Deliver(b,now+201,retry.Datagrams[i]);}
     const message=b.Receive();Assert(message.Ready);Check(message.Data,400);const ack=b.Update(now+202);for i in 0..ack.Datagrams.Len(){Deliver(a,now+202,ack.Datagrams[i]);}AssertEq(a.Status().InFlight,0);
-    const stranded=kcp.Default(13);AssertEq(stranded.Send(b"x"),"");Assert(stranded.Update(0).Ok);var dead=false;
+    const stranded=Kcp.Default(13);AssertEq(stranded.Send(b"x"),"");Assert(stranded.Update(0).Ok);var dead=false;
     for i in 1..25{const f=stranded.Update((i as int64)*60001);if(!f.Ok){dead=true;AssertEq(f.Error,"dead-link");break;}}Assert(dead);AssertEq(stranded.Status().Transmissions,20);AssertEq(stranded.Send(b"later"),"dead-link");
 }
 @Test
 fn ZeroWindowRecoveryAndEmptyMessage(){
-    const a=kcp.Open(17,64,128,128,256,200);const b=kcp.Open(17,64,128,128,256,200);
+    const a=Kcp.Open(17,64,128,128,256,200);const b=Kcp.Open(17,64,128,128,256,200);
     for i in 0..129{AssertEq(a.Send(b""),"");}
     const sent=a.Update(0);AssertEq(sent.Datagrams.Len(),128);for i in 0..sent.Datagrams.Len(){Deliver(b,1,sent.Datagrams[i]);}
     AssertEq(b.Status().ReadySegments,128);const ack=b.Update(1);for i in 0..ack.Datagrams.Len(){Deliver(a,1,ack.Datagrams[i]);}AssertEq(a.Status().RemoteWindow,0);
@@ -50,19 +50,19 @@ fn ZeroWindowRecoveryAndEmptyMessage(){
 
 @Test
 fn OwnedPayloadMalformedAckAndFragmentChainFailClosed(){
-    const a=kcp.Open(21,256,8,128,64,4096);const b=kcp.Open(21,256,8,128,64,4096);
+    const a=Kcp.Open(21,256,8,128,64,4096);const b=Kcp.Open(21,256,8,128,64,4096);
     var data=BytesOf(300);AssertEq(a.Send(data),"");data[0]=255;const packets=a.Update(1);AssertEq(packets.Datagrams.Len(),2);
     Deliver(b,2,packets.Datagrams[0]);Deliver(b,2,packets.Datagrams[1]);const received=b.Receive();Assert(received.Ready);Check(received.Data,300);
     const acknowledgements=b.Update(3);const ack=acknowledgements.Datagrams[0];var malformed=Bytes.New(ack.Len()+1);for i in 0..ack.Len(){malformed[i]=ack[i];}
     Assert(a.Input(3,malformed)!="");AssertEq(a.Status().InFlight,2);
     var wrong=Bytes.New(ack.Len());for i in 0..ack.Len(){wrong[i]=ack[i];}wrong[0]=22;Assert(a.Input(3,wrong)!="");AssertEq(a.Status().InFlight,2);
-    const c=kcp.Open(21,256,8,128,64,4096);Deliver(c,4,packets.Datagrams[0]);var bad=Bytes.New(packets.Datagrams[1].Len());for i in 0..bad.Len(){bad[i]=packets.Datagrams[1][i];}bad[5]=1;
+    const c=Kcp.Open(21,256,8,128,64,4096);Deliver(c,4,packets.Datagrams[0]);var bad=Bytes.New(packets.Datagrams[1].Len());for i in 0..bad.Len(){bad[i]=packets.Datagrams[1][i];}bad[5]=1;
     Deliver(c,4,bad);const result=c.Receive();Assert(!result.Ok&&!result.Ready);AssertEq(result.Error,"fragment-chain");Assert(!c.Update(5).Ok);
 }
 
 @Test
 fn CongestionWindowSlowStartGrowthTimeoutAndRecovery(){
-    const a=kcp.OpenControlled(31,256,8,128,64,4096);const b=kcp.Open(31,256,8,128,64,4096);Assert(a.Status().CongestionControlled);AssertEq(a.Status().CongestionWindow,1);
+    const a=Kcp.OpenControlled(31,256,8,128,64,4096);const b=Kcp.Open(31,256,8,128,64,4096);Assert(a.Status().CongestionControlled);AssertEq(a.Status().CongestionWindow,1);
     for i in 0..24{AssertEq(a.Send(BytesOf(80)),"");}
     const one=a.Update(0);AssertEq(one.Datagrams.Len(),1);Deliver(b,10,one.Datagrams[0]);const ack=b.Update(10);Deliver(a,10,ack.Datagrams[0]);AssertEq(a.Status().CongestionWindow,2);
     var t:int64=20;var grown=false;
@@ -74,6 +74,6 @@ fn CongestionWindowSlowStartGrowthTimeoutAndRecovery(){
     const held=a.Status().Queued;const idle=a.Update(t+1001);AssertEq(idle.Datagrams.Len(),0);AssertEq(a.Status().Queued,held);
     for i in 0..retry.Datagrams.Len(){Deliver(b,t+1002,retry.Datagrams[i]);}const recovery=b.Update(t+1002);for i in 0..recovery.Datagrams.Len(){Deliver(a,t+1002,recovery.Datagrams[i]);}
     Assert(a.Status().CongestionWindow>=2&&a.Status().CongestionWindow<=8);Assert(a.Status().Retransmissions>0);
-    Assert(kcp.Default(33).Status().CongestionControlled);Assert(!kcp.Open(33,256,8,128,64,4096).Status().CongestionControlled);
+    Assert(Kcp.Default(33).Status().CongestionControlled);Assert(!Kcp.Open(33,256,8,128,64,4096).Status().CongestionControlled);
     a.Close();b.Close();
 }

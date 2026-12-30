@@ -1,3 +1,3 @@
 // Standalone repeatable local native/VM UDP gate, reuses exact test assertions.
-import "../tests/Udp.test.wang" as gate;
-fn main(){gate.BoundUdpRelayLossReorderDuplicatesAndPeerValidation();gate.DefaultControlledDirectUdpStartsOneSegmentThenGrows();Io.Println("UDP endpoint relay and cleanup PASS");}
+import "../tests/Udp.test.wang" as UdpGate;
+fn main(){UdpGate.BoundUdpRelayLossReorderDuplicatesAndPeerValidation();UdpGate.DefaultControlledDirectUdpStartsOneSegmentThenGrows();Io.Println("UDP endpoint relay and cleanup PASS");}

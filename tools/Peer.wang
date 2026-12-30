@@ -1,12 +1,12 @@
 // Local test harness only: bounded commands over owned parent process stdio.
-import "../src/Kcp.wang" as kcp;
-import os;
+import "../src/Kcp.wang" as Kcp;
+import OperatingSystem;
 fn Time(text:string)->int64{
     var n:int64=0;if(text.AsBytes().Len()==0||text.AsBytes().Len()>13){return -1;}
     const raw=text.AsBytes();for i in 0..raw.Len(){const c=raw[i];if(c<48||c>57){return -1;}n=n*10+(c-48) as int64;}return n;
 }
-fn Reply(text:string){os.stdio_write("stdout",text+"\n");}
-fn Create()->kcp.Session{const args=os.args();if(args.Len()==1&&args.Get(0)=="controlled"){return kcp.OpenControlled(305419896,256,128,128,1024,16384);}return kcp.Open(305419896,256,128,128,1024,16384);}
+fn Reply(text:string){OperatingSystem.stdio_write("stdout",text+"\n");}
+fn Create()->Kcp.Session{const args=OperatingSystem.args();if(args.Len()==1&&args.Get(0)=="controlled"){return Kcp.OpenControlled(305419896,256,128,128,1024,16384);}return Kcp.Open(305419896,256,128,128,1024,16384);}
 fn main(){
     const session=Create();
     for step in 0..50000{
@@ -25,5 +25,5 @@ fn main(){
         }else if(op=="stats"&&p.Len()==1){
             const s=session.Status();Reply("S "+ToString(s.Queued)+" "+ToString(s.InFlight)+" "+ToString(s.ReadySegments)+" "+ToString(s.Reordered)+" "+ToString(s.RemoteWindow)+" "+ToString(s.Transmissions)+" "+ToString(s.Retransmissions)+" "+ToString(s.FastRetransmissions)+" "+ToString(s.CongestionWindow)+" "+ToString(s.SlowStartThreshold));
         }else{Reply("ERR op");}
-    }Reply("ERR command-limit");os.exit(1);
+    }Reply("ERR command-limit");OperatingSystem.exit(1);
 }

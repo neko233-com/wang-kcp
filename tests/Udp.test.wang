@@ -1,4 +1,4 @@
-import "../src/Kcp.wang" as kcp;
+import "../src/Kcp.wang" as Kcp;
 fn Data(n:int32,seed:int32)->bytes{var data=Bytes.New(n);for i in 0..n{data[i]=(i*37+seed)%256;}return data;}
 fn Check(data:bytes,n:int32,seed:int32){AssertEq(data.Len(),n);for i in 0..n{AssertEq(data[i],(i*37+seed)%256);}}
 fn Socket()->int64{const result=Net.TryUdpBind("127.0.0.1:0");Assert(Result.IsOk(result));const handle=Result.UnwrapOr(result,0 as int64);Net.UdpSetNonblocking(handle,true);return handle;}
@@ -10,13 +10,13 @@ fn SendTo(handle:int64,peer:bytes,data:bytes){const n=Net.TryUdpSendTo(handle,da
 class Packet{Data:bytes;Peer:bytes;}
 @Test
 fn BoundUdpRelayLossReorderDuplicatesAndPeerValidation(){
-    const a=kcp.Bind("127.0.0.1:0",55,256,16,128,64,4096);const b=kcp.Bind("127.0.0.1:0",55,256,16,128,64,4096);
+    const a=Kcp.Bind("127.0.0.1:0",55,256,16,128,64,4096);const b=Kcp.Bind("127.0.0.1:0",55,256,16,128,64,4096);
     Assert(a.Status().Open&&b.Status().Open);const aa=a.Status().Local;const ba=b.Status().Local;const pa=Peer(aa);const pb=Peer(ba);
-    const duplicate=kcp.Bind(aa,55,256,16,128,64,4096);Assert(!duplicate.Status().Open);Assert(duplicate.Status().Error!="");duplicate.Close();
+    const duplicate=Kcp.Bind(aa,55,256,16,128,64,4096);Assert(!duplicate.Status().Open);Assert(duplicate.Status().Error!="");duplicate.Close();
     AssertEq(a.ConnectPeer("localhost:9"),"invalid-peer");AssertEq(a.ConnectPeer("127.0.0.01:9"),"invalid-peer");AssertEq(a.Send(b"x"),"peer-not-set");
     const relay=Socket();const remote=Net.LocalAddr(relay);AssertEq(a.ConnectPeer(remote),"");AssertEq(b.ConnectPeer(remote),"");AssertEq(a.ConnectPeer(ba),"peer-already-set");
     Assert(!a.Pump(0,0).Ok);Assert(!a.Pump(0,257).Ok);AssertEq(a.Wait(0),0);
-    const foreign=Socket();const injected=kcp.Open(55,256,16,128,64,4096);AssertEq(injected.Send(b"foreign"),"");const frame=injected.Update(0);SendTo(foreign,pa,frame.Datagrams[0]);SendTo(relay,pa,Bytes.New(257));var invalidByte=Bytes.New(1);invalidByte[0]=120;SendTo(relay,pa,invalidByte);
+    const foreign=Socket();const injected=Kcp.Open(55,256,16,128,64,4096);AssertEq(injected.Send(b"foreign"),"");const frame=injected.Update(0);SendTo(foreign,pa,frame.Datagrams[0]);SendTo(relay,pa,Bytes.New(257));var invalidByte=Bytes.New(1);invalidByte[0]=120;SendTo(relay,pa,invalidByte);
     AssertEq(a.Wait(1000),1);const invalid=a.Pump(0,16);Assert(invalid.Ok);AssertEq(invalid.Foreign,1);AssertEq(invalid.Truncated,1);AssertEq(invalid.Malformed,1);AssertEq(a.Status().Protocol.ReceiveNext,0);
     Net.Close(foreign);
     AssertEq(a.Send(Data(700,31)),"");AssertEq(b.Send(Data(800,79)),"");
@@ -37,12 +37,12 @@ fn BoundUdpRelayLossReorderDuplicatesAndPeerValidation(){
     Io.Println("native/VM loopback relay packets="+ToString(total)+" duplicates="+ToString(duplicates)+" retransmissions="+ToString(a.Status().Protocol.Retransmissions)+","+ToString(b.Status().Protocol.Retransmissions));Assert(done&&droppedA&&droppedB&&duplicates>0);Assert(a.Status().Protocol.Retransmissions>0&&b.Status().Protocol.Retransmissions>0);Assert(!a.Receive().Ready&&!b.Receive().Ready);
     AssertEq(a.Status().Foreign,1);AssertEq(a.Status().Malformed,1);AssertEq(a.Status().Truncated,1);
     a.Close();a.Close();b.Close();Net.Close(relay);Assert(!a.Status().Open);AssertEq(a.Status().Protocol.InFlight,0);AssertEq(a.Status().Protocol.Queued,0);AssertEq(a.Wait(0),-2);AssertEq(a.NextUpdate(0),-1);AssertEq(a.Send(b"x"),"closed");Assert(!a.Pump(0,1).Ok);
-    const rebound=kcp.Bind(aa,55,256,16,128,64,4096);Assert(rebound.Status().Open);rebound.Close();
+    const rebound=Kcp.Bind(aa,55,256,16,128,64,4096);Assert(rebound.Status().Open);rebound.Close();
 }
 
 @Test
 fn DefaultControlledDirectUdpStartsOneSegmentThenGrows(){
-    const a=kcp.BindLoopback(66);const b=kcp.BindLoopback(66);Assert(a.Status().Open&&b.Status().Open);
+    const a=Kcp.BindLoopback(66);const b=Kcp.BindLoopback(66);Assert(a.Status().Open&&b.Status().Open);
     Assert(a.Status().Protocol.CongestionControlled&&b.Status().Protocol.CongestionControlled);
     AssertEq(a.ConnectPeer(b.Status().Local),"");AssertEq(b.ConnectPeer(a.Status().Local),"");AssertEq(a.Send(Data(2500,101)),"");
     const first=a.Pump(0,16);Assert(first.Ok);AssertEq(first.Written,1);AssertEq(a.Status().Protocol.CongestionWindow,1);
