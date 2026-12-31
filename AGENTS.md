@@ -15,3 +15,5 @@ authentication, production fairness, WAN performance or unverified platforms.
 - Never silently set `CWANG=1` or retry using a hosted toolchain after a stock failure. Unset transitional behavior or a link-only artifact is not proof of stock native execution. Report unsupported targets and actual gaps honestly.
 - `CWANG=1` is restricted to an explicitly selected user-supplied foreign C ABI, dynamic library or external provider. Current official adapters that still need a separately supplied archive may have explicitly selected `CWANG=1` transitional compatibility receipts only; this is not final/default acceptance. Keep exact pins and do not broaden runtime/platform claims.
 <!-- /wang-cwang-policy:v2 -->
+
+- For the exact independent Linux local-path dependency witness use `qualifications/LinuxConsumer` (public `Kcp` alias, no fake cache or Git install claim), explicit CWANG=0 and released scoped compiler. The developer-only Python relay binds ephemeral loopback only, is bounded to 128 datagrams/8 seconds, and cleans its owned child. Keep generated outputs in owned scratch and clean after verification; no historical suite or sidecar/tag change for this example.

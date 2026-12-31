@@ -173,3 +173,20 @@ python3 tools/VerifyCanonical.py --reference build/KcpReference --peer build/Pee
 The C fixture is local deterministic virtual-time only and cleans its owned
 scratch; platform performance, WAN behavior and production game-server acceptance
 are separate work. Local UDP VM/native adapter is independently tested above.
+
+## Independent Linux x86_64 local-path consumer (Wang 1.1.0)
+
+The example in [qualifications/LinuxConsumer](qualifications/LinuxConsumer) is a separate package that declares `Kcp = { path = "../.." }` and imports `Kcp` by its public PascalCase alias. No changes to library source or distribution manifest; no Git install qualification.
+
+Official Wang 1.1.0 Linux x86_64 compiler SHA256 `63412b8b59ceaf38681620231b38f37ca93f5346ed38fa10aa49f06042dce6fc`, CWANG=0, empty PATH. Strict ownership 63 functions/3 modules/0 diagnostics, native build 3 modules/plugins off (612292 bytes, SHA256 `4406ecfb6de473addc524095a564b46433290d55a466b073c2fb740cfcc011eb`). Actual independent localhost UDP relay: three distinct tiny messages received in order exactly once in each direction, first PUSH dropped each way, retransmitted PUSH duplicated each way, next two reversed each way, 1/1 retransmissions, 14 relay datagrams, acknowledged flight drained, idempotent close and exact rebind of both ports. Three commands exit 0, empty stderr, owned scratch cleaned.
+
+Run from an isolated checkout of the exact source, using the reviewed released compiler and Python only for the developer fixture:
+
+```sh
+cd qualifications/LinuxConsumer
+CWANG=0 wang check . --ownership --json
+CWANG=0 wang build-bin . --backend native --no-plugins -o build/consumer
+python3 -I -B RelaySmoke.py build/consumer/kcp-loopback-consumer
+```
+
+Only this affected consumer example was executed; no old C interoperability suite rerun. This proves scoped native Linux local-path consumer/UDP behavior, not independent Git installation, external network/TLS/auth, performance/fairness, Windows or other platform release qualification.

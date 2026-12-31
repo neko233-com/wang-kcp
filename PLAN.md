@@ -12,3 +12,5 @@
 - [ ] Cross-platform actual Windows/Linux x64 native acceptance, hostile protocol fuzz/resource proof, secure application admission/transport guidance; no production claim.
 
 Compiler receipt: Wang 1.0.10 local verified scoped candidate SHA256 7d8ee495d92a086b1e470b6ecd5a0dce64feac81827fb5529788907a0f9fc974 (not a public-source identity claim). No GitHub Actions or large data used.
+
+- [x] Scoped Linux x86_64 official Wang 1.1.0 CWANG=0 independent local-path consumer (exact Kcp alias), strict63/3/0, native3 modules/plugins off, independent actual local UDP relay three ordered messages each direction exactly once, first PUSH drop/retry duplicate each, next two reversed each, retransmissions1/1, 14 relay datagrams, ACK drain/close/rebind; new qualification example only. No historical C suite rerun, Git-installed/other platform/throughput/security claim. Broader cross-platform native/resource acceptance above remains open. See [qualifications/LinuxConsumer](qualifications/LinuxConsumer).

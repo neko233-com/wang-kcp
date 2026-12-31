@@ -23,3 +23,5 @@ ms, Wait bounded by NextUpdate and 1000ms, Receive until empty, Close idempotent
 Never accept truncated or foreign datagrams, do not automatically bind public
 interfaces or migrate peer address. Use owned bytes/peer descriptors for Wang
 UDP host calls; actual local relay test covers dropped/reversed/duplicate packets.
+
+- Independent local-path Kcp consumer: see `qualifications/LinuxConsumer`; strict/native build with CWANG=0, developer-only `RelaySmoke.py` bounded localhost UDP. Linux x86_64 official Wang1.1.0 actually verified 3 ordered messages each way once after loss/dup/reorder, ACK drain and exact port rebind; no Git install, WAN or throughput claim. Do not rerun old C suite for this qualification example.

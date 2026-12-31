@@ -1,0 +1,35 @@
+import Kcp;
+import OperatingSystem;
+
+fn main(){
+    const args=OperatingSystem.args();AssertEq(args.Len(),1);
+    const a=Kcp.BindLoopback(0x12345678);const b=Kcp.BindLoopback(0x12345678);
+    Assert(a.Status().Open);Assert(b.Status().Open);
+    const localA=a.Status().Local;const localB=b.Status().Local;
+    Assert(localA!=localB);
+    AssertEq(a.ConnectPeer(args.Get(0)),"");AssertEq(b.ConnectPeer(args.Get(0)),"");
+    Sys.OsStdioWrite("stdout","ready "+localA+" "+localB+"\n");
+    AssertEq(a.Send(b"left"),"");AssertEq(a.Send(b"L1"),"");AssertEq(a.Send(b"L2"),"");
+    AssertEq(b.Send(b"right"),"");AssertEq(b.Send(b"R1"),"");AssertEq(b.Send(b"R2"),"");
+    var gotA:int32=0;var gotB:int32=0;var stable:int32=0;var now:int64=0;
+    while(now<20000&&stable<8){
+        Assert(a.Pump(now,8).Ok);Assert(b.Pump(now,8).Ok);
+        const ma=a.Receive();const mb=b.Receive();Assert(ma.Ok);Assert(mb.Ok);
+        if(ma.Ready){var expected="right";if(gotA==1){expected="R1";}else if(gotA==2){expected="R2";}AssertEq(ma.Data.AsString(),expected);gotA+=1;}
+        if(mb.Ready){var expected="left";if(gotB==1){expected="L1";}else if(gotB==2){expected="L2";}AssertEq(mb.Data.AsString(),expected);gotB+=1;}
+        Assert(gotA<=3&&gotB<=3);
+        if(gotA==3&&gotB==3&&a.Status().Protocol.InFlight==0&&b.Status().Protocol.InFlight==0){stable+=1;}else{stable=0;}
+        Assert(a.Wait(1)>=0);Assert(b.Wait(1)>=0);now+=10;
+    }
+    AssertEq(stable,8);AssertEq(gotA,3);AssertEq(gotB,3);
+    Assert(a.Status().Protocol.CongestionControlled&&b.Status().Protocol.CongestionControlled);
+    const ra=a.Status().Protocol.Retransmissions;const rb=b.Status().Protocol.Retransmissions;
+    Assert(ra>=1&&rb>=1);
+    a.Close();b.Close();a.Close();b.Close();
+    Assert(!a.Status().Open&&!b.Status().Open);
+    const reboundA=Kcp.Bind(localA,0x12345678,1200,64,128,512,131072);
+    const reboundB=Kcp.Bind(localB,0x12345678,1200,64,128,512,131072);
+    Assert(reboundA.Status().Open&&reboundB.Status().Open);
+    reboundA.Close();reboundB.Close();
+    Sys.OsStdioWrite("stdout","complete "+ToString(ra)+" "+ToString(rb)+"\n");
+}
